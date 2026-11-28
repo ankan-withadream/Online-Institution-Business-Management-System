@@ -83,6 +83,10 @@ export const getAll = async (req, res) => {
       );
 
     if (req.query.franchiseId) query = query.eq('franchise_id', req.query.franchiseId);
+    if (req.query.status) query = query.eq('status', req.query.status);
+    if (req.query.courseId) query = query.eq('course_id', req.query.courseId);
+    if (req.query.sessionId) query = query.eq('session_id', req.query.sessionId);
+    if (req.query.studentIdNumber) query = query.eq('student_id_number', req.query.studentIdNumber);
 
     ({ query } = await applyListQuery(query, req, listOpts));
 

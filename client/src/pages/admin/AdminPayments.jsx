@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
-import { QrCode, X, Upload, Plus } from 'lucide-react';
+import { QrCode, X, Upload, Plus, Receipt, Trash2, FileText } from 'lucide-react';
 import { format } from 'date-fns';
+import { PDFViewer, PDFDownloadLink } from '@react-pdf/renderer';
+import InvoiceTemplate from '../../components/pdf/InvoiceTemplate';
 import api from '../../services/api';
 import { useFetch } from '../../hooks/useFetch';
 import toast from 'react-hot-toast';
@@ -30,10 +32,28 @@ const AdminPayments = () => {
   const [transactionId, setTransactionId] = useState('');
   const [remarks, setRemarks] = useState('');
   const [submittingPay, setSubmittingPay] = useState(false);
+  const [paymentMode, setPaymentMode] = useState('franchise'); // 'franchise' | 'manual'
+  const [rollNumber, setRollNumber] = useState('');
+  const [rollNumberStudent, setRollNumberStudent] = useState(null);
+  const [rollNumberLoading, setRollNumberLoading] = useState(false);
   const [qrDocument, setQrDocument] = useState(null);
   const [loadingQr, setLoadingQr] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
+
+  // ── Invoice state ──
+  // Two-phase flow: first a config modal for bill items, then a
+  // preview modal with PDFViewer.
+  const [invoiceConfigOpen, setInvoiceConfigOpen] = useState(false);
+  const [invoicePreviewOpen, setInvoicePreviewOpen] = useState(false);
+  const [invoiceData, setInvoiceData] = useState(null);
+  // items are the bill line-items entered in the config modal
+  const [invoiceItems, setInvoiceItems] = useState([
+    { particular: 'Admission Fees', amount: '' },
+    { particular: 'Registration Fees', amount: '' },
+    { particular: 'Course Fees', amount: '' },
+    { particular: 'Examination Fees', amount: '' },
+  ]);
 
   const fetchQrCode = async () => {
     setLoadingQr(true);
@@ -163,6 +183,90 @@ const AdminPayments = () => {
     }
   };
 
+  // Lookup student by roll number (student_id_number)
+  const handleRollNumberLookup = async () => {
+    const trimmed = rollNumber.trim();
+    if (!trimmed) return toast.error('Please enter a roll number');
+
+    setRollNumberLoading(true);
+    setRollNumberStudent(null);
+    setSelectedStudentId('');
+    try {
+      const res = await api.get(`/students?studentIdNumber=${encodeURIComponent(trimmed)}`);
+      if (res.data && res.data.length > 0) {
+        setRollNumberStudent(res.data[0]);
+        setSelectedStudentId(res.data[0].id);
+        setSelectedFranchiseId(res.data[0].franchise_id);
+      } else {
+        toast.error('No student found with this roll number');
+      }
+    } catch (err) {
+      toast.error('Failed to look up student');
+    } finally {
+      setRollNumberLoading(false);
+    }
+  };
+
+  // ── Invoice handlers ──
+  const handleOpenInvoiceConfig = (payment) => {
+    // Resolve session info from the locally-fetched students list
+    const studentRecord = students?.find(s => s.id === payment.student_id);
+    const sessionName = studentRecord?.sessions?.session_type
+      ? `${studentRecord.sessions.session_type} (${studentRecord.sessions.start_date || 'TBA'} - ${studentRecord.sessions.end_date || 'TBA'})`
+      : 'N/A';
+
+    setInvoiceData({
+      studentName: payment.students?.users?.full_name || 'N/A',
+      registrationNo: payment.students?.student_id_number || 'N/A',
+      courseName: payment.courses?.name || 'N/A',
+      sessionName,
+      generatedDate: payment.created_at || new Date().toISOString(),
+    });
+    // Pre-fill items based on payment amounts if available
+    setInvoiceItems([
+      { particular: 'Admission Fees', amount: '' },
+      { particular: 'Registration Fees', amount: '' },
+      { particular: 'Examination Fees', amount: '' },
+    ]);
+    setInvoiceConfigOpen(true);
+  };
+
+  const handleInvoiceItemChange = (index, field, value) => {
+    setInvoiceItems(prev => {
+      const next = [...prev];
+      next[index] = { ...next[index], [field]: value };
+      return next;
+    });
+  };
+
+  const handleAddInvoiceItem = () => {
+    setInvoiceItems(prev => [...prev, { particular: '', amount: '' }]);
+  };
+
+  const handleRemoveInvoiceItem = (index) => {
+    if (invoiceItems.length <= 1) return;
+    setInvoiceItems(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleInvoiceConfigConfirm = () => {
+    const validItems = invoiceItems.filter(
+      item => item.particular.trim() && Number(item.amount) > 0
+    );
+    if (validItems.length === 0) {
+      toast.error('Add at least one item with a valid particular and amount');
+      return;
+    }
+    setInvoiceData(prev => ({ ...prev, items: validItems }));
+    setInvoiceConfigOpen(false);
+    setInvoicePreviewOpen(true);
+  };
+
+  const handleCloseInvoice = () => {
+    setInvoicePreviewOpen(false);
+    setInvoiceConfigOpen(false);
+    setInvoiceData(null);
+  };
+
   if (paymentsLoading) return <div className="loading-screen"><div className="spinner" /></div>;
 
   return (
@@ -176,7 +280,7 @@ const AdminPayments = () => {
           <button className="btn btn-secondary" onClick={() => setQrModalOpen(true)} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <QrCode size={18} /> Update QR Code
           </button>
-          <button className="btn btn-primary" onClick={() => setPayModalOpen(true)} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <button className="btn btn-primary" onClick={() => { setPayModalOpen(true); setPaymentMode('franchise'); setRollNumber(''); setRollNumberStudent(null); }} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <Plus size={18} /> Record Payment
           </button>
         </div>
@@ -200,6 +304,16 @@ const AdminPayments = () => {
             { value: 'custom', label: 'Custom' },
           ] },
         ]}
+        rowActions={(p) => (
+          <button
+            onClick={() => handleOpenInvoiceConfig(p)}
+            className="btn-icon"
+            title="Generate Invoice"
+            style={{ background: 'none', border: 'none', color: '#8b5cf6', cursor: 'pointer', padding: '0.25rem' }}
+          >
+            <Receipt size={18} />
+          </button>
+        )}
       />
 
       {qrModalOpen && (
@@ -270,36 +384,93 @@ const AdminPayments = () => {
               </button>
             </div>
 
-            <div className="form-group">
-              <label className="form-label">Franchise</label>
-              <select 
-                className="form-select" 
-                value={selectedFranchiseId} 
-                onChange={(e) => {
-                  setSelectedFranchiseId(e.target.value);
-                  setSelectedStudentId('');
-                }}
+            {/* Payment Mode Tabs */}
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
+              <button
+                type="button"
+                className={`btn ${paymentMode === 'franchise' ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+                onClick={() => { setPaymentMode('franchise'); setRollNumber(''); setRollNumberStudent(null); setSelectedStudentId(''); }}
+                style={{ flex: 1 }}
               >
-                <option value="">Select Franchise...</option>
-                {franchises?.map(f => (
-                  <option key={f.id} value={f.id}>{f.organization_name}</option>
-                ))}
-              </select>
+                Franchise Student
+              </button>
+              <button
+                type="button"
+                className={`btn ${paymentMode === 'manual' ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+                onClick={() => { setPaymentMode('manual'); setSelectedFranchiseId(''); setSelectedStudentId(''); setRollNumber(''); setRollNumberStudent(null); }}
+                style={{ flex: 1 }}
+              >
+                Manual (by Roll No.)
+              </button>
             </div>
 
-            {selectedFranchiseId && (
+            {/* Franchise Mode */}
+            {paymentMode === 'franchise' && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Franchise</label>
+                  <select 
+                    className="form-select" 
+                    value={selectedFranchiseId} 
+                    onChange={(e) => {
+                      setSelectedFranchiseId(e.target.value);
+                      setSelectedStudentId('');
+                    }}
+                  >
+                    <option value="">Select Franchise...</option>
+                    {franchises?.map(f => (
+                      <option key={f.id} value={f.id}>{f.organization_name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedFranchiseId && (
+                  <div className="form-group">
+                    <label className="form-label">Student</label>
+                    <select 
+                      className="form-select" 
+                      value={selectedStudentId} 
+                      onChange={(e) => setSelectedStudentId(e.target.value)}
+                    >
+                      <option value="">Select Student...</option>
+                      {filteredStudents?.map(s => (
+                        <option key={s.id} value={s.id}>{s.users?.full_name} ({s.student_id_number})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Manual Mode */}
+            {paymentMode === 'manual' && (
               <div className="form-group">
-                <label className="form-label">Student</label>
-                <select 
-                  className="form-select" 
-                  value={selectedStudentId} 
-                  onChange={(e) => setSelectedStudentId(e.target.value)}
-                >
-                  <option value="">Select Student...</option>
-                  {filteredStudents?.map(s => (
-                    <option key={s.id} value={s.id}>{s.users?.full_name} ({s.student_id_number})</option>
-                  ))}
-                </select>
+                <label className="form-label">Roll Number</label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input
+                    className="form-input"
+                    value={rollNumber}
+                    onChange={(e) => { setRollNumber(e.target.value); setRollNumberStudent(null); setSelectedStudentId(''); }}
+                    placeholder="Enter student roll number / ID"
+                    style={{ flex: 1 }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleRollNumberLookup(); }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleRollNumberLookup}
+                    disabled={rollNumberLoading || !rollNumber.trim()}
+                  >
+                    {rollNumberLoading ? 'Searching...' : 'Lookup'}
+                  </button>
+                </div>
+                {rollNumberStudent && (
+                  <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#f0fdf4', borderRadius: 'var(--radius-md)', border: '1px solid #bbf7d0' }}>
+                    <span style={{ fontSize: '0.875rem', color: '#166534' }}>
+                      Found: <strong>{rollNumberStudent.users?.full_name}</strong> — {rollNumberStudent.courses?.name}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -406,6 +577,12 @@ const AdminPayments = () => {
               </>
             )}
 
+            {paymentMode === 'manual' && !selectedStudentId && rollNumber && !rollNumberLoading && (
+              <div style={{ textAlign: 'center', padding: '1rem', color: '#9ca3af', fontSize: '0.875rem' }}>
+                Enter a roll number and click Lookup to find the student.
+              </div>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '1.5rem', borderTop: '1px solid var(--gray-200)', paddingTop: '1.5rem' }}>
               <button className="btn btn-secondary" onClick={() => setPayModalOpen(false)} disabled={submittingPay}>Cancel</button>
               <button 
@@ -415,6 +592,87 @@ const AdminPayments = () => {
               >
                 {submittingPay ? 'Processing...' : 'Confirm Payment'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Invoice Config Modal (bill items) ── */}
+      {invoiceConfigOpen && (
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60 }}>
+          <div className="modal-content card" style={{ width: '100%', maxWidth: '520px', padding: '2rem', maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+              <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>Invoice — Bill Items</h2>
+              <button onClick={handleCloseInvoice} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280' }}><X size={20} /></button>
+            </div>
+            <p style={{ fontSize: '0.875rem', color: '#4b5563', marginBottom: '1.5rem' }}>
+              Add line items for <strong>{invoiceData?.studentName}</strong>. Each item requires a particular name and amount.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1rem' }}>
+              {invoiceItems.map((item, idx) => (
+                <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <input type="text" className="form-input" placeholder="Particular (e.g. Admission Fees)"
+                    value={item.particular}
+                    onChange={e => handleInvoiceItemChange(idx, 'particular', e.target.value)}
+                    style={{ flex: 2 }} />
+                  <input type="number" className="form-input" placeholder="Amount (₹)" min="0"
+                    value={item.amount}
+                    onChange={e => handleInvoiceItemChange(idx, 'amount', e.target.value)}
+                    style={{ flex: 1 }} />
+                  {invoiceItems.length > 1 && (
+                    <button type="button" onClick={() => handleRemoveInvoiceItem(idx)} className="btn-icon"
+                      style={{ padding: '0.5rem', background: 'none', border: 'none', color: 'var(--danger-500)', cursor: 'pointer', flexShrink: 0 }}
+                      title="Remove item"><Trash2 size={16} /></button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button type="button" onClick={handleAddInvoiceItem} className="btn btn-secondary btn-sm"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.5rem' }}>
+              <Plus size={16} /> Add Item
+            </button>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', borderTop: '1px solid var(--gray-200)', paddingTop: '1.5rem' }}>
+              <button type="button" onClick={handleCloseInvoice} className="btn btn-secondary">Cancel</button>
+              <button type="button" onClick={handleInvoiceConfigConfirm} className="btn btn-primary">Generate Invoice</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Invoice Preview Modal ── */}
+      {invoicePreviewOpen && invoiceData && (
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}>
+          <div className="modal-content card" style={{ width: '90%', maxWidth: '1000px', height: '90vh', display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '1.5rem', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#f9fafb' }}>
+              <div>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 600, margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <Receipt style={{ color: '#1e3a8a' }} /> Invoice Preview
+                </h2>
+                <p style={{ margin: '0.25rem 0 0', color: '#4b5563', fontSize: '0.875rem' }}>
+                  {invoiceData.studentName} — {invoiceData.registrationNo}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                <PDFDownloadLink
+                  document={<InvoiceTemplate {...invoiceData} />}
+                  fileName={`Invoice_${invoiceData.registrationNo || '000'}.pdf`}
+                  className="btn btn-primary"
+                  style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  {({ loading }) => loading ? 'Preparing...' : (<><FileText size={18} /> Download PDF</>)}
+                </PDFDownloadLink>
+                <button onClick={handleCloseInvoice}
+                  style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: '50%', width: '36px', height: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#6b7280' }}>
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+            <div style={{ flex: 1, backgroundColor: '#e5e7eb', padding: '1rem' }}>
+              <PDFViewer width="100%" height="100%" style={{ border: 'none', borderRadius: '0.5rem', backgroundColor: '#fff', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
+                <InvoiceTemplate {...invoiceData} />
+              </PDFViewer>
             </div>
           </div>
         </div>

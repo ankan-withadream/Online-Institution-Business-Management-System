@@ -37,8 +37,8 @@ const AdminCertificates = () => {
       const payload = {
         studentId: student.id,
         courseId: selectedCourse,
-        issueDate: new Date().toISOString().split('T')[0],
-        fileUrl: ''
+        issueDate: computeIssueDate(student),
+        fileUrl: '' // Keeping empty for now as requested
       };
       const response = await api.post('/certificates', payload);
       setGeneratedCert(response.data);
@@ -75,6 +75,9 @@ const AdminCertificates = () => {
         setSelectedStudent(null);
         return;
       }
+      // Build a synthetic generatedCert object shaped like the create
+      // response so the existing templateProps pipeline can render
+      // either template without changes.
       setGeneratedCert({
         ...match,
         photoUrl: photoRes?.data?.photoUrl ?? null,
@@ -110,8 +113,11 @@ const AdminCertificates = () => {
             courseName: courseDetails?.name,
             issueDate: response.data.issue_date,
             certificateCode: response.data.certificate_number,
+            fileUrl: response.data.file_url,
             fatherName: student.father_name,
             studentIdNumber: student.student_id_number,
+            serialNumber: student.serial_number,
+            registrationNumber: student.registration_number,
             photoUrl: response.data.photoUrl,
           });
         } else {
@@ -128,6 +134,8 @@ const AdminCertificates = () => {
             certificateCode: match.certificate_number,
             fatherName: student.father_name,
             studentIdNumber: student.student_id_number,
+            serialNumber: student.serial_number,
+            registrationNumber: student.registration_number,
             issuerName: courseDetails?.name || 'Vivekananda Education & Health Training Institute',
             photoUrl: photoRes?.data?.photoUrl ?? null,
           });
@@ -151,6 +159,18 @@ const AdminCertificates = () => {
 
   const courseDetails = courses?.find(c => c.id === selectedCourse);
 
+  // Compute certificate issue date: session end_date + 1 month.
+  // Falls back to today if session data is unavailable.
+  const computeIssueDate = (student) => {
+    const endDate = student?.sessions?.end_date;
+    if (endDate) {
+      const d = new Date(endDate);
+      d.setMonth(d.getMonth() + 1);
+      return d.toISOString().split('T')[0];
+    }
+    return new Date().toISOString().split('T')[0];
+  };
+
   const isBulk = Array.isArray(generatedCert);
   const templateProps = isBulk
     ? { certificates: generatedCert }
@@ -161,6 +181,8 @@ const AdminCertificates = () => {
         certificateCode: generatedCert?.certificate_number,
         fatherName: selectedStudent?.father_name,
         studentIdNumber: selectedStudent?.student_id_number,
+        serialNumber: selectedStudent?.serial_number,
+        registrationNumber: selectedStudent?.registration_number,
         photoUrl: generatedCert?.photoUrl,
       };
 

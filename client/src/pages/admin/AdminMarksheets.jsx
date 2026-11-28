@@ -124,19 +124,23 @@ const AdminMarksheets = () => {
     }
   };
 
-  const buildMarksheetData = async (studentId) => {
-    const studentInfo = await fetchStudentDetails(studentId);
+  const buildMarksheetData = async (studentId, fallback) => {
+    const details = await fetchStudentDetails(studentId);
     const [results, photoUrl] = await Promise.all([
       fetchResultsForStudent(studentId),
       fetchPhotoForStudent(studentId),
     ]);
+    // Prefer the full student record; fall back to the row we already have.
+    const src = details || fallback || {};
     return {
-      studentName: studentInfo?.users?.full_name || 'Unknown',
-      fatherName: studentInfo?.father_name,
-      motherName: studentInfo?.mother_name,
-      dateOfBirth: studentInfo?.date_of_birth,
-      sessionName: studentInfo?.sessions?.session_type,
-      studentIdNumber: studentInfo?.student_id_number || 'N/A',
+      studentName: src.users?.full_name || 'Unknown',
+      fatherName: src.father_name,
+      motherName: src.mother_name,
+      dateOfBirth: src.date_of_birth,
+      sessionName: src.sessions?.session_type,
+      studentIdNumber: src.student_id_number || 'N/A',
+      serialNumber: src.serial_number,
+      registrationNumber: src.registration_number,
       courseName: courseDetails?.name || 'N/A',
       photoUrl,
       results,
@@ -152,7 +156,7 @@ const AdminMarksheets = () => {
     setIsGenerating(true);
     setIsModalOpen(true);
     try {
-      const data = await buildMarksheetData(student.id);
+      const data = await buildMarksheetData(student.id, student);
       setMarksheetData(data);
       toast.success(`Marksheet generated for ${student.users?.full_name || 'student'}`);
     } catch (err) {

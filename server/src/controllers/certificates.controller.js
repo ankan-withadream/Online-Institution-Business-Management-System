@@ -84,7 +84,7 @@ export const getByStudent = async (req, res) => {
 
     let query = supabaseAdmin
       .from('certificates')
-      .select('*, courses(name)', { count: 'exact' })
+      .select('*, courses(name), students(serial_number, registration_number)', { count: 'exact' })
       .eq('student_id', req.params.studentId);
 
     ({ query } = await applyListQuery(query, req, listOpts));
